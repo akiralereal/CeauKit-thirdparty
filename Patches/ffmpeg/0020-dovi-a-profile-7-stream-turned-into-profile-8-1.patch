@@ -1,0 +1,171 @@
+dovi_rpu: the metadata of a profile 7 stream turned into profile 8.1
+
+A Dolby Vision film from a disc is profile 7: a base layer, which is an
+HDR10 picture, an enhancement layer, which is a second picture, and with
+each picture the metadata (RPU) that says how the two are put together
+and shown. In a Matroska file all three are in one track. A decoder of a
+single layer, which is every decoder a player finds on a phone, a
+television box or a computer, takes no such stream.
+
+What such a decoder does take is profile 8.1: the same base layer with
+metadata that speaks of no second layer. dovi_split (mode=bl_rpu) already
+drops the enhancement layer's units from a stream. This filter read and
+wrote the metadata, but only ever as what it was: it took the profile
+from the stream's record and had no way to write another.
+
+The option profile81 turns the metadata of a profile 7 stream into that
+of profile 8.1, as dovi_tool does in its mode 2:
+
+- The header says that there is no residual, and the rule by which the
+  enhancement layer's picture was added (the NLQ) is left out.
+- An enhancement layer that adds nothing ("minimal": no offset, a range
+  of one, no slope, no threshold) leaves the base layer's mapping as it
+  was. One that adds a picture ("full") was made for a base layer that
+  is mapped towards it, and that mapping without the picture is not the
+  film: it is replaced by the identity, which leaves the HDR10 picture
+  as it is. The enhancement layer's own picture is given up either way.
+- The matrices are those of BT.2020 on the PQ curve.
+- The stream's record becomes profile 8, with no enhancement layer and
+  a base layer that is HDR10 (compatibility 1), and the compression of
+  the metadata, which profile 7 does not allow, is checked against that.
+
+A stream that is not profile 7, or has no record, is turned down when the
+filter is opened. So
+
+    dovi_split=mode=bl_rpu,dovi_rpu=profile81=1:compression=none
+
+hands a single-layer decoder a profile 7 film as profile 8.1.
+
+--- a/libavcodec/bsf/dovi_rpu.c
++++ b/libavcodec/bsf/dovi_rpu.c
+@@ -40,8 +40,74 @@
+ 
+     int strip;
+     int compression;
++    int profile81;
++    int convert;
+ } DoviRpuContext;
++
++/**
++ * Turn the metadata of a profile 7 stream into that of a profile 8.1 one:
++ * what is left of such a stream once its enhancement layer is dropped
++ * (dovi_split=mode=bl_rpu), for a decoder of a single layer.
++ *
++ * The enhancement layer's own picture is given up, and with it the rule by
++ * which it was added to the base layer (the NLQ). An enhancement layer that
++ * adds nothing ("minimal") leaves the base layer's mapping as it was. One
++ * that adds a picture ("full") was made for a base layer mapped towards it,
++ * and that mapping without the picture is not the film: it is replaced by
++ * the identity, which leaves the base layer, an HDR10 picture, as it is.
++ * The matrices are those of BT.2020 on the PQ curve, which profile 8.1's
++ * base layer is in.
++ */
++static void rpu_to_profile81(AVDOVIMetadata *metadata)
++{
++    static const int ycc_to_rgb[9] = {
++        9574, 0, 13802, 9574, -1540, -5348, 9574, 17610, 0,
++    };
++    static const int rgb_to_lms[9] = {
++        7222, 8771, 390, 2654, 12430, 1300, 0, 422, 15962,
++    };
++    AVDOVIRpuDataHeader *hdr = av_dovi_get_header(metadata);
++    AVDOVIDataMapping *mapping = av_dovi_get_mapping(metadata);
++    AVDOVIColorMetadata *color = av_dovi_get_color(metadata);
++    const int64_t one = INT64_C(1) << hdr->coef_log2_denom;
++    int full = 0;
++
++    if (mapping->nlq_method_idc != AV_DOVI_NLQ_NONE) {
++        for (int c = 0; c < 3; c++) {
++            const AVDOVINLQParams *nlq = &mapping->nlq[c];
++            if (nlq->nlq_offset || nlq->vdr_in_max != one ||
++                nlq->linear_deadzone_slope || nlq->linear_deadzone_threshold)
++                full = 1;
++        }
++    }
++
++    hdr->el_spatial_resampling_filter_flag = 0;
++    hdr->disable_residual_flag = 1;
++    mapping->nlq_method_idc = AV_DOVI_NLQ_NONE;
++    memset(mapping->nlq, 0, sizeof(mapping->nlq));
++    memset(mapping->nlq_pivots, 0, sizeof(mapping->nlq_pivots));
++
++    if (full) {
++        for (int c = 0; c < 3; c++) {
++            AVDOVIReshapingCurve *curve = &mapping->curves[c];
++            memset(curve, 0, sizeof(*curve));
++            curve->num_pivots = 2;
++            curve->pivots[1] = (1 << hdr->bl_bit_depth) - 1;
++            curve->mapping_idc[0] = AV_DOVI_MAPPING_POLYNOMIAL;
++            curve->poly_order[0] = 1;
++            curve->poly_coef[0][1] = one;
++        }
++    }
+ 
++    for (int i = 0; i < 9; i++) {
++        color->ycc_to_rgb_matrix[i] = av_make_q(ycc_to_rgb[i], 1 << 13);
++        color->rgb_to_lms_matrix[i] = av_make_q(rgb_to_lms[i], 1 << 14);
++    }
++    color->ycc_to_rgb_offset[0] = av_make_q(1, 16);
++    color->ycc_to_rgb_offset[1] = av_make_q(1, 2);
++    color->ycc_to_rgb_offset[2] = av_make_q(1, 2);
++}
++
+ static int update_rpu(AVBSFContext *bsf, const AVPacket *pkt, int flags,
+                       const uint8_t *rpu, size_t rpu_size,
+                       uint8_t **out_rpu, int *out_size)
+@@ -66,6 +132,9 @@
+         return ret;
+     }
+ 
++    if (s->convert)
++        rpu_to_profile81(metadata);
++
+     if (pkt && !(pkt->flags & AV_PKT_FLAG_KEY))
+         flags |= FF_DOVI_COMPRESS_RPU;
+     ret = ff_dovi_rpu_generate(&s->enc, metadata, flags, out_rpu, out_size);
+@@ -222,15 +291,35 @@
+             cfg = (AVDOVIDecoderConfigurationRecord *) sd->data;
+             s->dec.cfg = *cfg;
+ 
++            if (s->profile81) {
++                if (cfg->dv_profile != 7 || !cfg->rpu_present_flag || !cfg->bl_present_flag) {
++                    av_log(bsf, AV_LOG_ERROR, "Only a profile 7 stream with its base "
++                           "layer and its metadata is turned into profile 8.1, and "
++                           "this is profile %d.\n", cfg->dv_profile);
++                    return AVERROR(EINVAL);
++                }
++                /* What the stream is from here on: its base layer, an HDR10
++                 * picture, and metadata that speaks of no other layer. */
++                cfg->dv_profile = 8;
++                cfg->el_present_flag = 0;
++                cfg->dv_bl_signal_compatibility_id = 1;
++                s->convert = 1;
++            }
++
+             /* Update configuration record before setting to enc ctx */
+             cfg->dv_md_compression = s->compression;
+-            if (s->compression && s->dec.cfg.dv_profile < 8) {
++            if (s->compression && cfg->dv_profile < 8) {
+                 av_log(bsf, AV_LOG_ERROR, "Invalid compression level %d for "
+-                       "Dolby Vision profile %d.\n", s->compression, s->dec.cfg.dv_profile);
++                       "Dolby Vision profile %d.\n", s->compression, cfg->dv_profile);
+                 return AVERROR(EINVAL);
+             }
+ 
+             s->enc.cfg = *cfg;
++        } else if (s->profile81) {
++            av_log(bsf, AV_LOG_ERROR, "A stream with no Dolby Vision configuration "
++                   "record is not known to be profile 7, and is not turned into "
++                   "profile 8.1.\n");
++            return AVERROR(EINVAL);
+         } else {
+             av_log(bsf, AV_LOG_WARNING, "No Dolby Vision configuration record "
+                    "found? Generating one, but results may be invalid.\n");
+@@ -266,6 +355,7 @@
+ #define FLAGS (AV_OPT_FLAG_VIDEO_PARAM|AV_OPT_FLAG_BSF_PARAM)
+ static const AVOption dovi_rpu_options[] = {
+     { "strip",          "Strip Dolby Vision metadata",  OFFSET(strip),       AV_OPT_TYPE_BOOL,  { .i64 = 0 }, 0, 1, FLAGS },
++    { "profile81",      "Turn the metadata of a profile 7 stream, whose enhancement layer was dropped, into profile 8.1", OFFSET(profile81), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, FLAGS },
+     { "compression",    "DV metadata compression mode", OFFSET(compression), AV_OPT_TYPE_INT,   { .i64 = AV_DOVI_COMPRESSION_LIMITED }, 0, AV_DOVI_COMPRESSION_EXTENDED, FLAGS, .unit = "compression" },
+         { "none",       "Don't compress metadata",      0, AV_OPT_TYPE_CONST, {.i64 = 0},                            .flags = FLAGS, .unit = "compression" },
+         { "limited",    "Limited metadata compression", 0, AV_OPT_TYPE_CONST, {.i64 = AV_DOVI_COMPRESSION_LIMITED},  .flags = FLAGS, .unit = "compression" },

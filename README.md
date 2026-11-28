@@ -19,7 +19,7 @@ watch plays sound alone.
 
 | Library | Version | Licence | Patches | Upstream archive | SHA-256 of the archive |
 | --- | --- | --- | --- | --- | --- |
-| FFmpeg | 9.0.2 | LGPL 2.1 or later | 19 | [ffmpeg-9.0.2.tar.xz](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) | `8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e` |
+| FFmpeg | 9.0.2 | LGPL 2.1 or later | 20 | [ffmpeg-9.0.2.tar.xz](https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz) | `8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e` |
 | dav1d | 1.5.4 | BSD 2-Clause | 0 | [dav1d-1.5.4.tar.xz](https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz) | `686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5` |
 | libass | 0.17.5 | ISC | 1 | [libass-0.17.5.tar.xz](https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz) | `2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc` |
 | FreeType | 2.15.0 | FreeType License (FTL) | 2 | [freetype-2.15.0.tar.xz](https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz) | `93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5` |
@@ -78,6 +78,7 @@ of each file says what it changes and why.
 | `0017-hls-subtitles-in-playlists-of-their-own` | HLS: a subtitle rendition's playlist is fetched when its stream is first wanted, not at the opening. Its WebVTT cues are placed by `X-TIMESTAMP-MAP` (new WebVTT option `timestamp_map`). New HLS option `subtitles_from` starts a newly wanted playlist at the time shown. A cue still up at a seek is kept, and a failed subtitle segment or playlist costs only its subtitles. |
 | `0018-hls-a-reader-at-the-end-of-a-live-playlist-keeps-its-pace` | HLS: a reader that has read all of a live playlist sleeps until its reload is due, not up to 100 ms past it, and counts the next reload from the time this one was due, not from when its answer came in, so it no longer falls behind the playlist with every segment. |
 | `0019-avs3a-audio-vivid-decoded` | Audio Vivid (AVS3-P3) is decoded: the decoder, parser and readers by Peter Ross in FFmpeg's pull request [25207](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25207), at its head of 2026-11-20, carried to 9.0.2. It was not merged into FFmpeg when it was taken, and its file says what was changed to carry it. |
+| `0020-dovi-a-profile-7-stream-turned-into-profile-8-1` | Adds the bitstream filter used to convert Profile 7 to Profile 8.1 for playback. |
 
 ### FreeType 2.15.0
 
