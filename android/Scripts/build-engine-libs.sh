@@ -69,6 +69,11 @@ CEAUKIT="${CEAUKIT:-$(cd "$ROOT/../CeauKit" 2>/dev/null && pwd || true)}"
 TOOLS="${CEAUKIT_ANDROID_TOOLS:-$HOME/Library/Developer/CeauKitAndroidCheck}"
 API="${ANDROID_API:-28}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
+# Libraries for an older Android than the app's own minimum, the one the
+# compatible edition (兼容版) installs on, go in a folder of their own
+# (build/android-api24), so that the two sets are never mixed.
+ANDROID_BUILD="$ROOT/build/android"
+[[ "$API" == 28 ]] || ANDROID_BUILD="$ROOT/build/android-api$API"
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 2; }
@@ -202,7 +207,7 @@ build() {
         *) die "$abi is not an ABI this knows: arm64-v8a, armeabi-v7a, x86_64" ;;
     esac
     local cc="$BIN/$triple$API-clang" cxx="$BIN/$triple$API-clang++"
-    local out="$ROOT/build/android/$abi" prefix="$ROOT/build/android/$abi/install"
+    local out="$ANDROID_BUILD/$abi" prefix="$ANDROID_BUILD/$abi/install"
     # Pages of 16 KB, which Android 15 devices can have and Google Play asks for.
     local ldflags="-Wl,-z,max-page-size=16384"
     mkdir -p "$out" "$prefix/lib" "$prefix/include"
@@ -249,6 +254,12 @@ build() {
     fi
 
     log "FFmpeg for $abi (Android $API)"
+    # Android's C library has iconv from 9 (API 28). Below it FFmpeg goes
+    # without, which costs nothing: its one use, reading a text subtitle in
+    # another character set (sub_charenc), is never asked of it, since the
+    # app turns every subtitle file into UTF-8 itself (ExternalSubtitle.kt).
+    local iconv=--enable-iconv
+    [[ "$API" -ge 28 ]] || iconv=--disable-iconv
     local options=(
         --prefix="$prefix"
         --enable-cross-compile --target-os=android --arch="$ffmpeg_arch"
@@ -266,7 +277,7 @@ build() {
         --disable-stripping
         --disable-avdevice --disable-encoders --disable-muxers
         --disable-autodetect --enable-pthreads
-        --enable-zlib --enable-iconv --enable-jni --enable-mediacodec
+        --enable-zlib "$iconv" --enable-jni --enable-mediacodec
         --enable-openssl
         --disable-demuxer=aa
         --disable-filters
@@ -408,5 +419,5 @@ ABIS=("$@")
 for abi in "${ABIS[@]}"; do
     build "$abi"
 done
-log "Built for ${ABIS[*]}: build/android/<abi>/install/lib"
-ls -la "$ROOT/build/android/${ABIS[0]}/install/lib/"*.so
+log "Built for ${ABIS[*]}: ${ANDROID_BUILD#"$ROOT"/}/<abi>/install/lib"
+ls -la "$ANDROID_BUILD/${ABIS[0]}/install/lib/"*.so
