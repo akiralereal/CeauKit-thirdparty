@@ -1,0 +1,8 @@
+Suoying 0.13 compatibility edition
+ABI: armeabi-v7a
+Minimum Android: 7.0 (API 24)
+Toolchain: Android NDK r30
+Sources, patches and licences: BUILD-INFO/Android.txt
+Prepare the upstream sources: android/Scripts/prepare-sources.sh
+Build: CEAUKIT="$PWD/android/work/CeauKit" ANDROID_API=24 android/Scripts/build-engine-libs.sh armeabi-v7a
+FFmpeg uses --disable-iconv on API 24. Android's libc provides iconv from API 28.

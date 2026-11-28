@@ -307,6 +307,8 @@ of Ceau for Windows gets one named `ceau-windows-` and its version number,
 and each version of Ceau for Android one named `ceau-android-` and its
 version number. The China edition of Ceau for Android is numbered on its
 own, and its versions are tagged `ceau-android-cn-` and the version number.
+The Android 7 compatibility APK adds `-compat` to this tag. Its build
+settings are in [BUILD-INFO/Android-compat.txt](BUILD-INFO/Android-compat.txt).
 
 A tag is on the first commit whose patches, build scripts and build
 information are those of the libraries in that version, so versions that
