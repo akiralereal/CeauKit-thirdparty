@@ -1,4 +1,4 @@
-Suoying 0.13 compatibility edition
+Suoying 0.16 compatibility edition
 ABI: armeabi-v7a
 Minimum Android: 7.0 (API 24)
 Toolchain: Android NDK r30

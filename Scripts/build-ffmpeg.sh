@@ -404,6 +404,11 @@ compile() {
     # that cuts its stream into frames. Both are named, so that a build
     # without them stops rather than plays those channels silent.
     local wanted_decoders=(--enable-decoder=avs3a --enable-parser=avs3a)
+    # One writer: MPEG-TS, which a recording of what plays is written in
+    # (CeauPlayer.startRecording). It brings what it needs by itself: the
+    # ADTS and LATM writers for AAC, and the filters that turn H.264, HEVC
+    # and VVC as MP4 stores them into what a transport stream carries.
+    local wanted_writers=(--enable-muxer=mpegts)
 
     # --enable-debug is FFmpeg's -g, which changes no code: it is what the
     # dSYM is made of, and the binary that ships is stripped of it.
@@ -424,6 +429,7 @@ compile() {
         ${manifest_readers[@]+"${manifest_readers[@]}"}
         "${unwanted_readers[@]}"
         "${wanted_decoders[@]}"
+        "${wanted_writers[@]}"
         --disable-filters
         --enable-filter=bwdif,yadif,scale,format,null,anull,aresample,aformat,volume,acompressor,dynaudnorm,loudnorm
         ${extra[@]+"${extra[@]}"}
@@ -485,6 +491,8 @@ compile() {
         || die "$triple was configured with Audible's .aa reader"
     grep -q '^#define CONFIG_AVS3A_DECODER 1' config_components.h && grep -q '^#define CONFIG_AVS3A_PARSER 1' config_components.h \
         || die "$triple was configured without Audio Vivid's decoder and parser"
+    grep -q '^#define CONFIG_MPEGTS_MUXER 1' config_components.h \
+        || die "$triple was configured without the MPEG-TS writer recordings are made with"
     # The hand-written code is what makes software decoding quick enough to
     # watch. A build that was meant to have it and has not is not a build.
     if [[ "$arch" == arm64 ]]; then

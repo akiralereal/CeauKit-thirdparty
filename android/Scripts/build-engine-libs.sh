@@ -276,6 +276,10 @@ build() {
         # builds"). Stripped at install, they would be gone for good.
         --disable-stripping
         --disable-avdevice --disable-encoders --disable-muxers
+        # One writer: MPEG-TS, for a recording of what plays
+        # (CeauPlayer.startRecording). It brings the ADTS and LATM writers and
+        # the filters that turn MP4's H.264 and HEVC into a transport stream's.
+        --enable-muxer=mpegts
         --disable-autodetect --enable-pthreads
         --enable-zlib "$iconv" --enable-jni --enable-mediacodec
         --enable-openssl
@@ -298,6 +302,7 @@ build() {
             || die "FFmpeg for $abi is not under the LGPL 2.1"
         grep -q '^#define CONFIG_H264_MEDIACODEC_DECODER 1' config_components.h || die "FFmpeg for $abi has no MediaCodec decoder"
         grep -q '^#define CONFIG_HTTPS_PROTOCOL 1' config_components.h || die "FFmpeg for $abi has no https"
+        grep -q '^#define CONFIG_MPEGTS_MUXER 1' config_components.h || die "FFmpeg for $abi cannot write the transport stream recordings are made in"
         make -j"$JOBS" > make.log 2>&1 || { tail -40 make.log; die "FFmpeg: make failed for $abi"; }
         make install > install.log 2>&1 || { tail -20 install.log; die "FFmpeg: make install failed for $abi"; }
         echo "$identity" > "$stamp"
