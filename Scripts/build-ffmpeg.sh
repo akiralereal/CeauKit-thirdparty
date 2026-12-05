@@ -63,6 +63,27 @@
 #
 # Platforms: macos ios ios-simulator tvos tvos-simulator xros xros-simulator
 #            watchos watchos-simulator
+#
+# All of the above is the profile `full`, which is what is built when nothing
+# is said: every container, protocol and decoder, for a player that is handed
+# whatever there is. An app that plays only files it made itself needs a
+# small part of that, and CEAUKIT_PROFILE names a smaller build for it:
+#
+#   CEAUKIT_PROFILE=reader-audio Scripts/build-ffmpeg.sh macos ios
+#
+#   reader-audio   AAC in MP4 or M4A, from a file. Nothing is on but what is
+#                  named: no network and no TLS, no picture, no dav1d, no
+#                  libxml2, no zlib, bzlib or iconv, none of the system's
+#                  decoders, no filter and no writer.
+#   reader-av      the same, and H.264 and HEVC with VideoToolbox, WebVTT,
+#                  and HTTP and HTTPS over Secure Transport.
+#
+# A smaller profile is compiled in a folder of its own, Vendor/build/<profile>,
+# so its slices are never packed with another profile's. What it packs is
+# where the package looks, Vendor/FFmpeg.xcframework and Vendor/CFFmpeg: a
+# checkout holds one profile, and the script stops before it would put one
+# in the place of another. The engine is built against it unchanged; what
+# the build has not, it turns down by name when asked for it.
 set -euo pipefail
 
 VERSION=9.0.2
@@ -90,6 +111,12 @@ TOOLS="$WORK/tools"
 DEBUG_PREFIX_MAP="-fdebug-prefix-map=$ROOT=."
 # Every core, unless told to leave some for whatever else the Mac is doing.
 JOBS="${CEAUKIT_JOBS:-$(sysctl -n hw.ncpu)}"
+# Which build this is; see the head of this file.
+PROFILE="${CEAUKIT_PROFILE:-full}"
+# Where a profile's slices are compiled and kept: the full build's where
+# they always were, a smaller one's in a folder of its name.
+BUILD="$WORK"
+[[ "$PROFILE" == full ]] || BUILD="$WORK/$PROFILE"
 
 # Keep Homebrew and friends out of a build that must only see the SDK.
 unset CPATH C_INCLUDE_PATH LIBRARY_PATH PKG_CONFIG_PATH CFLAGS LDFLAGS CPPFLAGS
@@ -217,7 +244,8 @@ install_build_tools() {
 
 # Sets SDK, OS, MIN_OS, SUFFIX, ARCHS and PLIST_PLATFORM for a platform,
 # PICTURE: whether anything there shows a picture (where nothing does, the
-# libraries that only decode pictures are left out), and DASH.
+# libraries that only decode pictures are left out), DASH, and AV1: whether
+# dav1d is in, which in a full build is wherever a picture is shown.
 describe_platform() {
     SUFFIX=""
     PICTURE=yes
@@ -234,6 +262,59 @@ describe_platform() {
         watchos)           SDK=watchos;        OS=watchos; MIN_OS=11.0; ARCHS="arm64 arm64_32"; PLIST_PLATFORM=WatchOS; PICTURE=no; DASH=no ;;
         watchos-simulator) SDK=watchsimulator; OS=watchos; MIN_OS=11.0; ARCHS="arm64";          PLIST_PLATFORM=WatchSimulator; SUFFIX=-simulator; PICTURE=no; DASH=no ;;
         *) die "unknown platform '$1' (known: ${ALL_PLATFORMS[*]})" ;;
+    esac
+    AV1="$PICTURE"
+    # A smaller profile has neither dav1d nor DASH anywhere, and one for
+    # sound alone shows no picture anywhere.
+    case "$PROFILE" in
+        reader-audio) PICTURE=no; DASH=no; AV1=no ;;
+        reader-av)    DASH=no; AV1=no ;;
+    esac
+}
+
+# What a smaller profile is made of. Its configure starts from nothing
+# (--disable-everything), and these name what is put back: PROFILE_OPTIONS.
+# PROFILE_PARTS is every part FFmpeg then says it has, by the names of
+# config_components.h and sorted; a build that has one more or one fewer is
+# not this profile, and stops. $1 is the SDK's folder.
+#
+# reader-audio is what plays an M4A the app made: the MP4 reader, the AAC
+# decoder and its parser, and files. The engine names two filters, bwdif
+# for interlaced pictures and acompressor where a host asks for sound to be
+# levelled (it plays the sound as it is where the filter is not there), and
+# asks for neither here; resampling and the volume are not filters'. So no
+# filter is on, and libavfilter holds its two ends and nothing between.
+# libavfilter and libswscale stay, because the engine is linked against them.
+#
+# reader-av adds what a film the app made needs: H.264 and HEVC, decoded by
+# VideoToolbox where the SDK has it, WebVTT, and HTTP and HTTPS with the
+# system's TLS. It has not been built yet: its parts are what configure
+# makes of these options for macOS.
+describe_profile() {
+    local sdk_path="$1"
+    case "$PROFILE" in
+        reader-audio)
+            PROFILE_OPTIONS=(
+                --disable-network
+                --enable-demuxer=mov
+                --enable-decoder=aac --enable-parser=aac
+                --enable-protocol=file
+            )
+            PROFILE_PARTS="AAC_DECODER AAC_PARSER FILE_PROTOCOL MOV_DEMUXER "
+            ;;
+        reader-av)
+            PROFILE_OPTIONS=(
+                --enable-demuxer=mov,webvtt
+                --enable-decoder=aac,h264,hevc,webvtt --enable-parser=aac,h264,hevc
+                --enable-protocol=file,http,https,tls,tcp --enable-securetransport
+                --enable-filter=scale,format
+            )
+            PROFILE_PARTS="AAC_DECODER AAC_PARSER FILE_PROTOCOL FORMAT_FILTER H264_DECODER H264_PARSER HEVC_DECODER HEVC_PARSER HTTPS_PROTOCOL HTTP_PROTOCOL MOV_DEMUXER SCALE_FILTER TCP_PROTOCOL TLS_PROTOCOL WEBVTT_DECODER WEBVTT_DEMUXER "
+            if [[ -d "$sdk_path/System/Library/Frameworks/VideoToolbox.framework" ]]; then
+                PROFILE_OPTIONS+=(--enable-videotoolbox --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox)
+                PROFILE_PARTS="AAC_DECODER AAC_PARSER FILE_PROTOCOL FORMAT_FILTER H264_DECODER H264_PARSER H264_VIDEOTOOLBOX_HWACCEL HEVC_DECODER HEVC_PARSER HEVC_VIDEOTOOLBOX_HWACCEL HTTPS_PROTOCOL HTTP_PROTOCOL MOV_DEMUXER SCALE_FILTER TCP_PROTOCOL TLS_PROTOCOL WEBVTT_DECODER WEBVTT_DEMUXER "
+            fi
+            ;;
     esac
 }
 
@@ -362,6 +443,27 @@ EOF
     chmod +x "$path"
 }
 
+# A smaller profile is what it names and nothing else: looked at in what
+# configure wrote, in the folder it wrote it to. The libraries the system
+# would lend are off unless the profile asked for one, and one for sound
+# alone has no network in it at all.
+verify_profile() {
+    local triple="$1" parts name
+    parts="$(sed -n 's/^#define CONFIG_\([A-Z0-9_]*\) 1$/\1/p' config_components.h | LC_ALL=C sort | tr '\n' ' ')"
+    [[ "$parts" == "$PROFILE_PARTS" ]] \
+        || die "$triple was configured with other parts than those of $PROFILE: $parts"
+    for name in ZLIB BZLIB ICONV LIBXML2 AUDIOTOOLBOX; do
+        grep -q "^#define CONFIG_$name 0" config.h || die "$triple ($PROFILE) was configured with $name"
+    done
+    if [[ "$PROFILE" == reader-audio ]]; then
+        for name in NETWORK SECURETRANSPORT VIDEOTOOLBOX; do
+            grep -q "^#define CONFIG_$name 0" config.h || die "$triple ($PROFILE) was configured with $name"
+        done
+    else
+        grep -q '^#define CONFIG_SECURETRANSPORT 1' config.h || die "$triple ($PROFILE) was configured without Secure Transport"
+    fi
+}
+
 # Compiles the static libraries for one architecture into $1/install.
 compile() {
     local build_dir="$1" arch="$2" triple="$3" sdk_path="$4" cc="$5"
@@ -392,7 +494,7 @@ compile() {
             system_decoders+=("--enable-$(tr '[:upper:]' '[:lower:]' <<< "$framework")")
         fi
     done
-    [[ "$PICTURE" == yes ]] && picture_decoders+=(--enable-libdav1d)
+    [[ "$AV1" == yes ]] && picture_decoders+=(--enable-libdav1d)
     # DASH's reader needs libxml2; IMF's would come with it, and is not wanted.
     [[ "$DASH" == yes ]] && manifest_readers+=(--enable-libxml2 --disable-demuxer=imf)
     # Audible's .aa reader decrypts with a key FFmpeg carries in its source, so
@@ -421,23 +523,37 @@ compile() {
         --pkg-config="$build_dir/pkg-config"
         --enable-pic --enable-static --disable-shared
         --disable-programs --disable-doc --enable-debug
-        --disable-avdevice --disable-encoders --disable-muxers
-        --disable-autodetect --enable-pthreads
-        ${system_decoders[@]+"${system_decoders[@]}"} --enable-securetransport
-        --enable-zlib --enable-bzlib --enable-iconv
-        ${picture_decoders[@]+"${picture_decoders[@]}"}
-        ${manifest_readers[@]+"${manifest_readers[@]}"}
-        "${unwanted_readers[@]}"
-        "${wanted_decoders[@]}"
-        "${wanted_writers[@]}"
-        --disable-filters
-        --enable-filter=bwdif,yadif,scale,format,null,anull,aresample,aformat,volume,acompressor,dynaudnorm,loudnorm
-        ${extra[@]+"${extra[@]}"}
     )
-
     # A finished compile is reused as long as it was configured the same way.
+    local identity="$VERSION+$PATCHES_ID"
+    if [[ "$PROFILE" == full ]]; then
+        # Everything, less what is taken out.
+        options+=(
+            --disable-avdevice --disable-encoders --disable-muxers
+            --disable-autodetect --enable-pthreads
+            ${system_decoders[@]+"${system_decoders[@]}"} --enable-securetransport
+            --enable-zlib --enable-bzlib --enable-iconv
+            ${picture_decoders[@]+"${picture_decoders[@]}"}
+            ${manifest_readers[@]+"${manifest_readers[@]}"}
+            "${unwanted_readers[@]}"
+            "${wanted_decoders[@]}"
+            "${wanted_writers[@]}"
+            --disable-filters
+            --enable-filter=bwdif,yadif,scale,format,null,anull,aresample,aformat,volume,acompressor,dynaudnorm,loudnorm
+        )
+        identity+=" dav1d $DAV1D+$DAV1D_PATCHES_ID libxml2 $LIBXML2+$LIBXML2_PATCHES_ID"
+    else
+        # Nothing, and what the profile names.
+        describe_profile "$sdk_path"
+        options+=(
+            --disable-avdevice --disable-autodetect --enable-pthreads
+            --disable-everything "${PROFILE_OPTIONS[@]}"
+        )
+        identity+=" $PROFILE"
+    fi
+    options+=(${extra[@]+"${extra[@]}"})
+    identity+=" ${options[*]}"
     local stamp="$build_dir/install/configured-with"
-    local identity="$VERSION+$PATCHES_ID dav1d $DAV1D+$DAV1D_PATCHES_ID libxml2 $LIBXML2+$LIBXML2_PATCHES_ID ${options[*]}"
     if [[ -f "$stamp" && "$(cat "$stamp")" == "$identity" ]]; then
         echo "reusing the finished compile in ${build_dir#"$ROOT"/}"
         return
@@ -446,7 +562,7 @@ compile() {
     rm -rf "$build_dir"
     mkdir -p "$build_dir/obj"
     local dav1d_prefix="" xml_prefix=""
-    if [[ "$PICTURE" == yes ]]; then
+    if [[ "$AV1" == yes ]]; then
         compile_dav1d "$build_dir" "$arch" "$triple" "$sdk_path" "$cc"
         dav1d_prefix="$build_dir/dav1d/install"
     fi
@@ -469,14 +585,16 @@ compile() {
 
     grep -q '^#define CONFIG_GPL 0' config.h && grep -q '^#define CONFIG_NONFREE 0' config.h \
         || die "$triple was configured with GPL or nonfree parts"
-    if [[ "$PICTURE" == yes ]]; then
+    if [[ "$AV1" == yes ]]; then
         grep -q '^#define CONFIG_LIBDAV1D_DECODER 1' config_components.h \
             || die "$triple was configured without dav1d"
-        grep -q '^#define CONFIG_VIDEOTOOLBOX 1' config.h \
-            || die "$triple was configured without VideoToolbox"
     else
         grep -q '^#define CONFIG_LIBDAV1D_DECODER 0' config_components.h \
             || die "$triple was configured with dav1d, and shows no picture"
+    fi
+    if [[ "$PICTURE" == yes ]]; then
+        grep -q '^#define CONFIG_VIDEOTOOLBOX 1' config.h \
+            || die "$triple was configured without VideoToolbox"
     fi
     if [[ "$DASH" == yes ]]; then
         grep -q '^#define CONFIG_LIBXML2 1' config.h && grep -q '^#define CONFIG_DASH_DEMUXER 1' config_components.h \
@@ -489,10 +607,14 @@ compile() {
         || die "$triple was configured with the IMF reader"
     grep -q '^#define CONFIG_AA_DEMUXER 0' config_components.h \
         || die "$triple was configured with Audible's .aa reader"
-    grep -q '^#define CONFIG_AVS3A_DECODER 1' config_components.h && grep -q '^#define CONFIG_AVS3A_PARSER 1' config_components.h \
-        || die "$triple was configured without Audio Vivid's decoder and parser"
-    grep -q '^#define CONFIG_MPEGTS_MUXER 1' config_components.h \
-        || die "$triple was configured without the MPEG-TS writer recordings are made with"
+    if [[ "$PROFILE" == full ]]; then
+        grep -q '^#define CONFIG_AVS3A_DECODER 1' config_components.h && grep -q '^#define CONFIG_AVS3A_PARSER 1' config_components.h \
+            || die "$triple was configured without Audio Vivid's decoder and parser"
+        grep -q '^#define CONFIG_MPEGTS_MUXER 1' config_components.h \
+            || die "$triple was configured without the MPEG-TS writer recordings are made with"
+    else
+        verify_profile "$triple"
+    fi
     # The hand-written code is what makes software decoding quick enough to
     # watch. A build that was meant to have it and has not is not a build.
     if [[ "$arch" == arm64 ]]; then
@@ -549,16 +671,18 @@ link_dylib() {
     for lib in libavformat libavcodec libavfilter libswresample libswscale libavutil; do
         archives+=("$prefix/lib/$lib.a")
     done
-    [[ "$PICTURE" == yes ]] && dav1d=("$build_dir/dav1d/install/lib/libdav1d.a")
+    [[ "$AV1" == yes ]] && dav1d=("$build_dir/dav1d/install/lib/libdav1d.a")
     [[ "$DASH" == yes ]] && xml=("$build_dir/libxml2/install/lib/libxml2.a")
+    # FFmpeg's .pc files leave iconv out although the code calls it. A
+    # smaller profile is built without iconv, and is not linked to it.
+    local iconv=(-liconv)
+    [[ "$PROFILE" == full ]] || iconv=()
 
     local exports="$build_dir/exports.txt" roots="$build_dir/roots.rsp"
     nm -gU "${archives[@]}" 2>/dev/null \
         | awk 'NF >= 3 { print $NF }' | grep -E '^_(av|sws|swr)' | sort -u > "$exports"
     sed 's/^/-Wl,-u,/' "$exports" > "$roots"
 
-    # FFmpeg's .pc files leave iconv out although the code calls it.
-    #
     # What nasm assembles does not say which system it is for. The linker
     # remarks on that for every such object and takes it to be for the system
     # it is linking for, which it is; the remarks are left out of the output.
@@ -566,7 +690,7 @@ link_dylib() {
     "$cc" -dynamiclib -target "$triple" -isysroot "$sdk_path" \
         "@$roots" -Wl,-exported_symbols_list,"$exports" \
         "${archives[@]}" ${dav1d[@]+"${dav1d[@]}"} ${xml[@]+"${xml[@]}"} \
-        $(system_libraries "$prefix") -liconv \
+        $(system_libraries "$prefix") ${iconv[@]+"${iconv[@]}"} \
         -install_name "$install_name" \
         -compatibility_version 1 -current_version "$VERSION" \
         -o "$build_dir/FFmpeg" 2> >(grep -v 'no platform load command found' >&2)
@@ -614,7 +738,7 @@ build_platform() {
         # A watch runs arm64 from watchOS 26. The compiler writes that into
         # the binary whatever it is asked for; it is asked for what is so.
         [[ "$platform" == watchos && "$arch" == arm64 ]] && minimum=26.0
-        local triple="$arch-apple-$OS$minimum$SUFFIX" build_dir="$WORK/$platform/$arch"
+        local triple="$arch-apple-$OS$minimum$SUFFIX" build_dir="$BUILD/$platform/$arch"
         log "$platform: compiling $triple"
         compile "$build_dir" "$arch" "$triple" "$sdk_path" "$cc"
         link_dylib "$build_dir" "$triple" "$sdk_path" "$cc" "$install_name"
@@ -626,7 +750,7 @@ build_platform() {
         dylibs+=("$build_dir/FFmpeg")
     done
 
-    local framework="$WORK/$platform/FFmpeg.framework" content resources
+    local framework="$BUILD/$platform/FFmpeg.framework" content resources
     rm -rf "$framework"
     if [[ "$OS" == macos ]]; then
         content="$framework/Versions/A"
@@ -643,14 +767,14 @@ build_platform() {
     write_info_plist "$resources/Info.plist"
     # The licences travel with the binary.
     cp "$SOURCE/COPYING.LGPLv2.1" "$resources/"
-    [[ "$PICTURE" == yes ]] && cp "$DAV1D_SOURCE/COPYING" "$resources/LICENSE-dav1d.txt"
+    [[ "$AV1" == yes ]] && cp "$DAV1D_SOURCE/COPYING" "$resources/LICENSE-dav1d.txt"
     [[ "$DASH" == yes ]] && cp "$LIBXML2_SOURCE/LICENSE-libxml2.txt" "$resources/LICENSE-libxml2.txt"
     lipo -create "${dylibs[@]}" -output "$content/FFmpeg"
     # The dSYM is read from the objects the linked binary names, so it is
     # made before the strip takes those names away (-S) with the local ones (-x).
-    make_dsym "$content/FFmpeg" "$WORK/$platform/FFmpeg.framework.dSYM" "$platform"
+    make_dsym "$content/FFmpeg" "$BUILD/$platform/FFmpeg.framework.dSYM" "$platform"
     strip -S -x "$content/FFmpeg" 2>/dev/null
-    verify_dsym "$content/FFmpeg" "$WORK/$platform/FFmpeg.framework.dSYM" "$platform"
+    verify_dsym "$content/FFmpeg" "$BUILD/$platform/FFmpeg.framework.dSYM" "$platform"
     verify_binary "$content/FFmpeg" "$platform"
     # FFmpeg asks for a file's size and kind with stat, fstat and lstat: of
     # the media and subtitle files it is handed, which are in the app's own
@@ -709,8 +833,8 @@ install_c_target() {
     local platform arch prefix="" target="$ROOT/Vendor/CFFmpeg"
     for platform in "${ALL_PLATFORMS[@]}"; do
         for arch in arm64 x86_64; do
-            if [[ -d "$WORK/$platform/$arch/install/include" ]]; then
-                prefix="$WORK/$platform/$arch/install"
+            if [[ -d "$BUILD/$platform/$arch/install/include" ]]; then
+                prefix="$BUILD/$platform/$arch/install"
                 break 2
             fi
         done
@@ -735,14 +859,32 @@ EOF
 EOF
 }
 
+# What each slice packed was configured with, as its compile recorded it, and
+# for a smaller profile the parts configure gave it. The folders of this Mac
+# are taken out as they are from what FFmpeg keeps of the same command.
+configured_slices() {
+    local platform arch dir
+    for platform in "${ALL_PLATFORMS[@]}"; do
+        [[ -d "$BUILD/$platform/FFmpeg.framework" ]] || continue
+        for arch in arm64 arm64_32 x86_64; do
+            dir="$BUILD/$platform/$arch"
+            [[ -f "$dir/install/configured-with" ]] || continue
+            if [[ "$PROFILE" != full ]]; then
+                echo "Parts, $platform $arch: $(sed -n 's/^#define CONFIG_\([A-Z0-9_]*\) 1$/\1/p' "$dir/obj/config_components.h" | LC_ALL=C sort | tr '\n' ' ')"
+            fi
+            echo "Configure options, $platform $arch: $(sed -e 's/^.* --prefix=/--prefix=/' -e "s|$ROOT/||g" -e "s|$ROOT|.|g" "$dir/install/configured-with")"
+        done
+    done
+}
+
 assemble_xcframework() {
     local platform arguments=()
     for platform in "${ALL_PLATFORMS[@]}"; do
-        if [[ -d "$WORK/$platform/FFmpeg.framework" ]]; then
-            [[ -d "$WORK/$platform/FFmpeg.framework.dSYM" ]] \
+        if [[ -d "$BUILD/$platform/FFmpeg.framework" ]]; then
+            [[ -d "$BUILD/$platform/FFmpeg.framework.dSYM" ]] \
                 || die "$platform was built without a dSYM; build it again (Scripts/build-ffmpeg.sh $platform)"
-            arguments+=(-framework "$WORK/$platform/FFmpeg.framework"
-                -debug-symbols "$WORK/$platform/FFmpeg.framework.dSYM")
+            arguments+=(-framework "$BUILD/$platform/FFmpeg.framework"
+                -debug-symbols "$BUILD/$platform/FFmpeg.framework.dSYM")
         fi
     done
     [[ ${#arguments[@]} -gt 0 ]] || die "nothing was built"
@@ -750,31 +892,53 @@ assemble_xcframework() {
     xcodebuild -create-xcframework "${arguments[@]}" -output "$ROOT/Vendor/FFmpeg.xcframework" > /dev/null
     {
         echo "FFmpeg $VERSION, source SHA-256 $SHA256"
+        echo "Profile: $PROFILE"
         echo "Patches: $(cd "$ROOT/Patches/ffmpeg" 2>/dev/null && ls *.patch 2>/dev/null | tr '\n' ' ')"
         echo "License: LGPL version 2.1 or later (see COPYING.LGPLv2.1 inside each framework)"
-        echo "dav1d $DAV1D, source SHA-256 $DAV1D_SHA256, linked in statically, in every slice but the watch's"
-        echo "Patches: $(cd "$ROOT/Patches/dav1d" 2>/dev/null && ls *.patch 2>/dev/null | tr '\n' ' ')"
-        echo "License: BSD 2-Clause (see LICENSE-dav1d.txt inside each framework that has it)"
-        echo "libxml2 $LIBXML2, source SHA-256 $LIBXML2_SHA256, linked in statically, in every slice but the watch's, for the DASH reader"
-        echo "Patches: $(cd "$ROOT/Patches/libxml2" 2>/dev/null && ls *.patch 2>/dev/null | tr '\n' ' ')"
-        echo "Built with: its parser, its tree and its threads; no HTTP, iconv, ICU, zlib, catalogs, XPath, validation, HTML or modules"
-        echo "License: MIT (see LICENSE-libxml2.txt inside each framework that has it; dict.c and list.c carry notices of their own, which it includes)"
-        echo "watchOS: sound alone. No dav1d, no libxml2 and no DASH, no VideoToolbox, no AudioToolbox; arm64_32 without assembly"
+        if [[ "$PROFILE" == full ]]; then
+            echo "dav1d $DAV1D, source SHA-256 $DAV1D_SHA256, linked in statically, in every slice but the watch's"
+            echo "Patches: $(cd "$ROOT/Patches/dav1d" 2>/dev/null && ls *.patch 2>/dev/null | tr '\n' ' ')"
+            echo "License: BSD 2-Clause (see LICENSE-dav1d.txt inside each framework that has it)"
+            echo "libxml2 $LIBXML2, source SHA-256 $LIBXML2_SHA256, linked in statically, in every slice but the watch's, for the DASH reader"
+            echo "Patches: $(cd "$ROOT/Patches/libxml2" 2>/dev/null && ls *.patch 2>/dev/null | tr '\n' ' ')"
+            echo "Built with: its parser, its tree and its threads; no HTTP, iconv, ICU, zlib, catalogs, XPath, validation, HTML or modules"
+            echo "License: MIT (see LICENSE-libxml2.txt inside each framework that has it; dict.c and list.c carry notices of their own, which it includes)"
+            echo "watchOS: sound alone. No dav1d, no libxml2 and no DASH, no VideoToolbox, no AudioToolbox; arm64_32 without assembly"
+        else
+            echo "Nothing from outside the platform SDK is linked in: no dav1d and no libxml2 in any slice"
+            echo "watchOS: arm64_32 without assembly"
+        fi
         echo "Assembler for x86_64: $(nasm --version 2>/dev/null || echo "none, so no x86 assembly")"
         echo "Debug symbols: a dSYM for each slice, in the slice's dSYMs folder; the binaries are stripped"
         echo "Built $(date -u +%Y-%m-%dT%H:%M:%SZ) with $(xcodebuild -version | tr '\n' ' ')"
-        echo "Configure options: see Scripts/build-ffmpeg.sh at the commit that produced this"
+        configured_slices
     } > "$ROOT/Vendor/FFmpeg.xcframework/BUILD-INFO.txt"
 }
+
+case "$PROFILE" in
+    full|reader-audio|reader-av) ;;
+    *) die "unknown profile '$PROFILE' (known: full reader-audio reader-av)" ;;
+esac
+# The package takes what is in Vendor, whichever profile it is, so a checkout
+# holds one. What is there says which it is; a build from before there were
+# profiles does not say, and is the full one.
+if [[ -f "$ROOT/Vendor/FFmpeg.xcframework/BUILD-INFO.txt" ]]; then
+    HELD="$(sed -n 's/^Profile: //p' "$ROOT/Vendor/FFmpeg.xcframework/BUILD-INFO.txt")"
+    [[ "${HELD:-full}" == "$PROFILE" ]] \
+        || die "Vendor/FFmpeg.xcframework is the ${HELD:-full} build, and this would put $PROFILE in its place. Build a profile in a checkout of its own, or remove Vendor/FFmpeg.xcframework first"
+fi
 
 PLATFORMS=("$@")
 [[ ${#PLATFORMS[@]} -gt 0 ]] || PLATFORMS=("${ALL_PLATFORMS[@]}")
 for platform in "${PLATFORMS[@]}"; do describe_platform "$platform"; done
 
 fetch_source
-fetch_dav1d
-fetch_libxml2
-install_build_tools
+# dav1d and libxml2, and the tools that build them, are the full build's.
+if [[ "$PROFILE" == full ]]; then
+    fetch_dav1d
+    fetch_libxml2
+    install_build_tools
+fi
 for platform in "${PLATFORMS[@]}"; do build_platform "$platform"; done
 install_c_target
 assemble_xcframework

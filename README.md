@@ -129,6 +129,17 @@ arm64_32) and `watchos-simulator`. Naming platforms builds only those, for examp
 `Scripts/build-ffmpeg.sh macos ios`. `CEAUKIT_JOBS=4` in the environment
 limits a build to four parallel jobs; the default is every core.
 
+`CEAUKIT_PROFILE` in the environment says which FFmpeg `build-ffmpeg.sh`
+builds. Unset, or `full`, it is the build recorded in `BUILD-INFO/`.
+`reader-audio` is a much smaller one, for an app that plays only AAC in MP4 or
+M4A files it already has on the device: it starts from
+`--disable-everything` and puts back the MP4 reader, the AAC decoder and its
+parser and the file protocol, with no network, no TLS, no dav1d and no
+libxml2. `reader-av` is defined in the script and not built yet. A smaller
+profile is built in a checkout of its own, and its `BUILD-INFO.txt` names the
+profile and the configure options of every slice. Every profile is configured
+without `--enable-gpl` and without `--enable-nonfree`.
+
 Each script looks for its archives in `Vendor/build/src/` and downloads the
 ones that are missing from the addresses in the table above. To build from
 the copies in this repository, put them there first:
