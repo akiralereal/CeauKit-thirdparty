@@ -1,0 +1,102 @@
+http: headers for another host also at the same name on another port
+
+`headers_elsewhere` states what to send in place of `headers` once a
+redirect has led to a host of another name: the same headers less the
+ones that say who is asking. A redirect to the same name on another
+port kept them, taken for the server the caller named asking again.
+
+It need not be that server. One machine can serve one thing on one port
+and something else entirely on another, which is why browsers hold an
+origin to its port and curl stopped sending credentials to another port
+of the same host (CVE-2022-27776). A host of the same name on another
+port is now another host too: the headers set aside take the place of
+`headers` there, and keep it for the rest of the connection's life, as
+after a change of name. A port left out is its scheme's own, 80 for
+HTTP and 443 for HTTPS, so `http://nas` and `http://nas:80` stay one
+server.
+
+One way to another port keeps the headers: HTTP on its own port, 80,
+sent on to HTTPS on its own, 443, at the same name. That is how a server
+that wants TLS upgrades a request to itself; what was sent went in the
+clear already, and goes on where nobody can read it. curl and browsers
+would leave the headers behind there, and a film behind a login on such
+a server would not open. From HTTP to HTTPS on the same port nothing
+changes, and from HTTPS to HTTP the headers set aside are sent, as
+before.
+
+--- a/libavformat/http.c	2026-12-06 23:55:00
++++ b/libavformat/http.c	2026-12-06 23:55:00
+@@ -406,25 +406,62 @@
+     return 0;
+ }
+ 
+-/* Custom headers are written for the host that is asked. When that host
+- * sends the request on to another one, what the caller set aside for other
+- * hosts takes their place, for as long as this connection lasts. The same
+- * when it sends a request that was made over TLS on to itself without TLS:
+- * what was written to be sent where nobody could read it is not sent where
+- * anybody on the way can. */
+-static int http_leave_host(HTTPContext *s, const char *from, const char *to)
++/* The port a request to an address is made on: the one the address names,
++ * or its scheme's own. -1 for a scheme that has none and names none. */
++static int http_port_of(const char *proto, int port)
+ {
++    if (port >= 0)
++        return port;
++    if (!av_strcasecmp(proto, "https"))
++        return 443;
++    if (!av_strcasecmp(proto, "http"))
++        return 80;
++    return -1;
++}
++
++/* Whether the custom headers written for the server at `from` go along to
++ * `to`. They do to the same server: a host of the same name, on the same
++ * port, a port left out being its scheme's own. And they do from HTTP on
++ * its own port to HTTPS on its own, which is how a server that wants TLS
++ * upgrades a request to itself: what was sent went in the clear already,
++ * and goes on where nobody can read it. They do not from HTTPS to plain
++ * HTTP: what was written to be sent where nobody could read it is not
++ * sent where anybody on the way can. */
++static int http_headers_go_along(const char *from, const char *to)
++{
+     char proto_from[16], proto_to[16];
+     char host_from[1024], host_to[1024];
++    int port_from, port_to;
++
++    av_url_split(proto_from, sizeof(proto_from), NULL, 0, host_from, sizeof(host_from), &port_from, NULL, 0, from);
++    av_url_split(proto_to, sizeof(proto_to), NULL, 0, host_to, sizeof(host_to), &port_to, NULL, 0, to);
++    if (av_strcasecmp(host_from, host_to))
++        return 0;
++    if (!av_strcasecmp(proto_from, "https") && !av_strcasecmp(proto_to, "http"))
++        return 0;
++    port_from = http_port_of(proto_from, port_from);
++    port_to = http_port_of(proto_to, port_to);
++    if (port_from < 0 || port_to < 0)
++        return 0;
++    if (port_from == port_to)
++        return 1;
++    return !av_strcasecmp(proto_from, "http") && port_from == 80 &&
++           !av_strcasecmp(proto_to, "https") && port_to == 443;
++}
++
++/* Custom headers are written for the server that is asked. When that
++ * server sends the request on to another one, what the caller set aside
++ * for other hosts takes their place, for as long as this connection lasts:
++ * a host of another name or on another port, and the same server without
++ * TLS where it was asked with it (http_headers_go_along). */
++static int http_leave_host(HTTPContext *s, const char *from, const char *to)
++{
+     char *elsewhere;
+     size_t len;
+ 
+     if (!s->headers_elsewhere)
+         return 0;
+-    av_url_split(proto_from, sizeof(proto_from), NULL, 0, host_from, sizeof(host_from), NULL, NULL, 0, from);
+-    av_url_split(proto_to, sizeof(proto_to), NULL, 0, host_to, sizeof(host_to), NULL, NULL, 0, to);
+-    if (!av_strcasecmp(host_from, host_to) &&
+-        !(!av_strcasecmp(proto_from, "https") && !av_strcasecmp(proto_to, "http")))
++    if (http_headers_go_along(from, to))
+         return 0;
+ 
+     len = strlen(s->headers_elsewhere);

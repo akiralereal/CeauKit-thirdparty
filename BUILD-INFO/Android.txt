@@ -6,7 +6,7 @@ FreeType 2.15.0, source SHA-256 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55
 HarfBuzz 15.1.0, source SHA-256 0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d
 FriBidi 1.0.18, source SHA-256 1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f: libceau_fribidi.so, a library of its own that libass.so names
 Not built for Android: dav1d, libxml2
-Patches: ffmpeg/0001-0020 (as on Apple's systems) and android/ffmpeg-android/0001-0010; freetype/0001-0002; libass/0001 and android/libass-android/0001-0002
+Patches: ffmpeg/0001-0021 and android/ffmpeg-android/0001-0010; freetype/0001-0002; libass/0001 and android/libass-android/0001-0002
 FFmpeg is configured without --enable-gpl and without --enable-nonfree, with --enable-jni --enable-mediacodec --enable-openssl --enable-muxer=mpegts; every option is in android/Scripts/build-engine-libs.sh
 Licences: LGPL version 2.1 or later (FFmpeg, FriBidi), Apache 2.0 (OpenSSL), ISC (libass), FTL (FreeType), MIT (HarfBuzz)
 Built with the Android NDK r30 for Android 9 (API level 28) and later, every segment aligned to 16 KB; the libraries carry their debug information

@@ -79,6 +79,7 @@ of each file says what it changes and why.
 | `0018-hls-a-reader-at-the-end-of-a-live-playlist-keeps-its-pace` | HLS: a reader that has read all of a live playlist sleeps until its reload is due, not up to 100 ms past it, and counts the next reload from the time this one was due, not from when its answer came in, so it no longer falls behind the playlist with every segment. |
 | `0019-avs3a-audio-vivid-decoded` | Audio Vivid (AVS3-P3) is decoded: the decoder, parser and readers by Peter Ross in FFmpeg's pull request [25207](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25207), at its head of 2026-11-20, carried to 9.0.2. It was not merged into FFmpeg when it was taken, and its file says what was changed to carry it. |
 | `0020-dovi-a-profile-7-stream-turned-into-profile-8-1` | Adds the bitstream filter used to convert Profile 7 to Profile 8.1 for playback. |
+| `0021-http-headers-for-another-host-also-at-another-port` | Limits credential forwarding on redirects across ports and permits a same-host upgrade from HTTP port 80 to HTTPS port 443. |
 
 ### FreeType 2.15.0
 
