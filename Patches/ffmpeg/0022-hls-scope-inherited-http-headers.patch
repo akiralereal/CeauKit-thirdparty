@@ -1,0 +1,133 @@
+hls: scope inherited HTTP headers on child requests
+
+Use the effective manifest origin for independently opened HLS resources,
+including a request on a persistent connection. Keep the existing rules
+for an HTTP redirect.
+
+--- a/libavformat/http.c
++++ b/libavformat/http.c
+@@ -86,6 +86,7 @@
+     char *http_proxy;
+     char *headers;
+     char *headers_elsewhere;
++    char *headers_origin;
+     char *mime_type;
+     char *http_version;
+     char *user_agent;
+@@ -175,6 +176,7 @@
+     { "http_proxy", "set HTTP proxy to tunnel through", OFFSET(http_proxy), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
+     { "headers", "set custom HTTP headers, can override built in default headers", OFFSET(headers), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
+     { "headers_elsewhere", "the custom HTTP headers to send in place of 'headers' once a redirect has led to another host", OFFSET(headers_elsewhere), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
++    { "headers_origin", "Original origin for custom headers copied into a child request", OFFSET(headers_origin), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
+     { "content_type", "set a specific content type for the POST messages", OFFSET(content_type), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D | E },
+     { "user_agent", "override User-Agent header", OFFSET(user_agent), AV_OPT_TYPE_STRING, { .str = DEFAULT_USER_AGENT }, 0, 0, D },
+     { "referer", "override referer header", OFFSET(referer), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, D },
+@@ -427,7 +429,7 @@
+  * and goes on where nobody can read it. They do not from HTTPS to plain
+  * HTTP: what was written to be sent where nobody could read it is not
+  * sent where anybody on the way can. */
+-static int http_headers_go_along(const char *from, const char *to)
++static int http_headers_go_along(const char *from, const char *to, int redirect)
+ {
+     char proto_from[16], proto_to[16];
+     char host_from[1024], host_to[1024];
+@@ -435,7 +437,9 @@
+ 
+     av_url_split(proto_from, sizeof(proto_from), NULL, 0, host_from, sizeof(host_from), &port_from, NULL, 0, from);
+     av_url_split(proto_to, sizeof(proto_to), NULL, 0, host_to, sizeof(host_to), &port_to, NULL, 0, to);
+-    if (av_strcasecmp(host_from, host_to))
++    if (!*host_from || strlen(host_from) == sizeof(host_from) - 1 || av_strcasecmp(host_from, host_to))
++        return 0;
++    if (!redirect && av_strcasecmp(proto_from, proto_to))
+         return 0;
+     if (!av_strcasecmp(proto_from, "https") && !av_strcasecmp(proto_to, "http"))
+         return 0;
+@@ -445,7 +449,7 @@
+         return 0;
+     if (port_from == port_to)
+         return 1;
+-    return !av_strcasecmp(proto_from, "http") && port_from == 80 &&
++    return redirect && !av_strcasecmp(proto_from, "http") && port_from == 80 &&
+            !av_strcasecmp(proto_to, "https") && port_to == 443;
+ }
+ 
+@@ -454,14 +458,14 @@
+  * for other hosts takes their place, for as long as this connection lasts:
+  * a host of another name or on another port, and the same server without
+  * TLS where it was asked with it (http_headers_go_along). */
+-static int http_leave_host(HTTPContext *s, const char *from, const char *to)
++static int http_scope_headers(HTTPContext *s, const char *from, const char *to, int redirect)
+ {
+     char *elsewhere;
+     size_t len;
+ 
+-    if (!s->headers_elsewhere)
++    if (!s->headers_elsewhere || !from)
+         return 0;
+-    if (http_headers_go_along(from, to))
++    if (http_headers_go_along(from, to, redirect))
+         return 0;
+ 
+     len = strlen(s->headers_elsewhere);
+@@ -494,7 +498,7 @@
+         if (redirects++ >= s->max_redirects)
+             return AVERROR(EIO);
+ 
+-        if ((ret = http_leave_host(s, s->location, cached)) < 0)
++        if ((ret = http_scope_headers(s, s->location, cached, 1)) < 0)
+             goto fail;
+ 
+         av_free(s->location);
+@@ -578,7 +582,7 @@
+             redirect_cache_set(s, s->location, s->new_location, s->expires);
+         }
+ 
+-        if ((ret = http_leave_host(s, s->location, s->new_location)) < 0)
++        if ((ret = http_scope_headers(s, s->location, s->new_location, 1)) < 0)
+             return ret;
+ 
+         av_free(s->location);
+@@ -665,6 +669,8 @@
+         return AVERROR(ENOMEM);
+ 
+     if ((ret = av_opt_set_dict(s, opts)) < 0)
++        return ret;
++    if ((ret = http_scope_headers(s, s->headers_origin, uri, 0)) < 0)
+         return ret;
+ 
+     av_log(s, AV_LOG_INFO, "Opening \'%s\' for %s\n", uri, h->flags & AVIO_FLAG_WRITE ? "writing" : "reading");
+@@ -893,6 +899,8 @@
+     if (s->listen) {
+         return http_listen(h, uri, flags, options);
+     }
++    if ((ret = http_scope_headers(s, s->headers_origin, uri, 0)) < 0)
++        goto bail_out;
+     ret = http_open_cnx(h, options);
+ bail_out:
+     if (ret < 0) {
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -2523,6 +2523,23 @@
+ 
+     if ((ret = ffio_copy_url_options(s->pb, &c->avio_opts)) < 0)
+         return ret;
++    /* A child playlist, key or segment opens its own HTTP context. Bind
++     * inherited headers to the effective URL that supplied them; redirects
++     * of the parent have already selected its safe set of headers. */
++    if (av_dict_get(c->avio_opts, "headers_elsewhere", NULL, 0)) {
++        uint8_t *origin = NULL;
++        ret = av_opt_get(s->pb, "location", AV_OPT_SEARCH_CHILDREN, &origin);
++        if (ret < 0)
++            return ret;
++        if (!origin || !*origin) {
++            av_free(origin);
++            return AVERROR_INVALIDDATA;
++        }
++        ret = av_dict_set(&c->avio_opts, "headers_origin", origin, AV_DICT_DONT_STRDUP_VAL);
++        if (ret < 0)
++            return ret;
++    }
++
+ 
+     /* http_persistent and http_multiple auto-detection both rely on the
+      * AVIOContext being backed by the builtin URLContext. Neither works
